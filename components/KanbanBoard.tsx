@@ -727,7 +727,8 @@ const KanbanBoard: React.FC<KanbanBoardProps> = ({
                       (task.hasFuse !== undefined && task.hasFuse !== null) ||
                       task.isGlazierDirected === true ||
                       task.isElectricianDirected === true ||
-                      task.isPaintingTask
+                      task.isPaintingTask ||
+                      task.paintStatus === 'completed'
                     ) && (
                       <div className="flex items-center gap-1.5 flex-wrap mt-1.5 pt-1 border-t border-slate-100/80">
                         {task.hasFuse !== undefined && task.hasFuse !== null && (
@@ -753,7 +754,7 @@ const KanbanBoard: React.FC<KanbanBoardProps> = ({
                           </span>
                         )}
 
-                        {task.isPaintingTask && (
+                        {(task.isPaintingTask || task.paintStatus === 'completed') && (
                           <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded inline-flex items-center gap-1 shrink-0 ${
                             task.paintStatus === 'completed'
                               ? 'bg-emerald-100 text-emerald-800 border border-emerald-300'

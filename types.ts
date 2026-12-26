@@ -66,6 +66,7 @@ export interface Task {
   paintStatus?: 'pending' | 'completed'; // Boya Durumu (Beklemede / Tamamlandı)
   paintNote?: string; // Boyacı için özel not
   paintDate?: string; // Boya Rota / İş Tarihi
+  paintCompletedAt?: string | null; // Boya Tamamlandı İşaretlenme Tarihi (ISO)
 }
 
 export interface AudioConfig {

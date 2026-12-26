@@ -62,6 +62,54 @@ const formatSafeDate = (dateVal: any) => {
     }
 };
 
+// Returns local YYYY-MM-DD key from ISO string, plain date string, Date, number, or Firestore Timestamp
+const toLocalDateKey = (dateVal: any): string | null => {
+    if (!dateVal) return null;
+    try {
+        if (typeof dateVal === 'string') {
+            const trimmed = dateVal.trim();
+            if (/^\d{4}-\d{2}-\d{2}$/.test(trimmed)) return trimmed;
+        }
+        let d: Date | null = null;
+        if (typeof dateVal === 'string' || typeof dateVal === 'number') {
+            d = new Date(dateVal);
+        } else if (dateVal instanceof Date) {
+            d = dateVal;
+        } else if (typeof dateVal.toDate === 'function') {
+            d = dateVal.toDate();
+        } else if (typeof dateVal.toMillis === 'function') {
+            d = new Date(dateVal.toMillis());
+        } else if (typeof dateVal.seconds === 'number') {
+            d = new Date(dateVal.seconds * 1000);
+        } else if (typeof dateVal._seconds === 'number') {
+            d = new Date(dateVal._seconds * 1000);
+        }
+        if (!d || isNaN(d.getTime())) return null;
+        const y = d.getFullYear();
+        const m = String(d.getMonth() + 1).padStart(2, '0');
+        const day = String(d.getDate()).padStart(2, '0');
+        return `${y}-${m}-${day}`;
+    } catch {
+        return null;
+    }
+};
+
+const formatDateKeyTR = (dateKey: string | null): string => {
+    if (!dateKey) return '';
+    const parts = dateKey.split('-');
+    if (parts.length !== 3) return dateKey;
+    return `${parts[2]}.${parts[1]}.${parts[0]}`;
+};
+
+const getPaintCompletedDateKey = (task: Task): string | null => {
+    if (task.paintStatus !== 'completed') return null;
+    return (
+        toLocalDateKey(task.paintCompletedAt) ||
+        toLocalDateKey(task.paintDate) ||
+        null
+    );
+};
+
 // --- Helpers for "Kontrolü Onayla" card style (matches FieldStaffStatusModal mobile card) ---
 const getStatusBadgeForRecheck = (status: TaskStatus) => {
     switch (status) {
@@ -152,6 +200,8 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
     }, [initialSearchQuery]);
     const [selectedDistrict, setSelectedDistrict] = useState<string>('');
     const [locationFilter, setLocationFilter] = useState<'all' | 'has_location' | 'no_location' | 'painted'>('all');
+    const [paintedStartDate, setPaintedStartDate] = useState<string>('');
+    const [paintedEndDate, setPaintedEndDate] = useState<string>('');
     const [sortBy, setSortBy] = useState<'order_asc' | 'order_desc' | 'date_desc' | 'title_asc'>('order_asc');
     const [tabFilter, setTabFilter] = useState<'all' | 'main' | 'routine'>('all');
     const [isFilterModalOpen, setIsFilterModalOpen] = useState(false);
@@ -342,9 +392,11 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
         }
     };
 
-    // Candidate tasks for "+ Kişi Kartlarından Ekle" Modal
+    // Candidate tasks for "+ Kişi Kartlarından Ekle" Modal (exclude already-painted tasks)
     const candidateTasks = useMemo(() => {
-        const pool = (allTasksForPaintingSelector || []).filter(t => !t.isPaintingTask);
+        const pool = (allTasksForPaintingSelector || []).filter(
+            t => !t.isPaintingTask && t.paintStatus !== 'completed'
+        );
         if (!paintingSearchQuery.trim()) return pool;
         const q = paintingSearchQuery.trim().toLocaleLowerCase('tr-TR');
         return pool.filter(t =>
@@ -424,13 +476,24 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
     // Filter & Sort Logic for Main Tasks
     const filteredTasks = useMemo(() => {
         if (routineTasks && routineTasks.length > 0 && tabFilter === 'routine') return [];
-        return tasks.filter(t => {
+        const sourceTasks = (isPaintingMode && isDesktopView && locationFilter === 'painted' && allTasksForPaintingSelector)
+            ? allTasksForPaintingSelector
+            : tasks;
+        return sourceTasks.filter(t => {
             // Location & Painting filter (Only in painting mode & desktop view)
             if (isPaintingMode && isDesktopView && locationFilter !== 'all') {
                 const has = Boolean(extractCoords(t.locationCoordinates));
                 if (locationFilter === 'has_location' && !has) return false;
                 if (locationFilter === 'no_location' && has) return false;
-                if (locationFilter === 'painted' && t.paintStatus !== 'completed') return false;
+                if (locationFilter === 'painted') {
+                    if (t.paintStatus !== 'completed') return false;
+                    if (paintedStartDate || paintedEndDate) {
+                        const completedKey = getPaintCompletedDateKey(t);
+                        if (!completedKey) return false;
+                        if (paintedStartDate && completedKey < paintedStartDate) return false;
+                        if (paintedEndDate && completedKey > paintedEndDate) return false;
+                    }
+                }
             }
 
             // Search filter
@@ -497,7 +560,7 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
             }
             return 0;
         });
-    }, [tasks, searchQuery, selectedDistrict, sortBy, routineTasks, tabFilter, locationFilter, isPaintingMode, isDesktopView]);
+    }, [tasks, allTasksForPaintingSelector, searchQuery, selectedDistrict, sortBy, routineTasks, tabFilter, locationFilter, paintedStartDate, paintedEndDate, isPaintingMode, isDesktopView]);
 
     const canAddTasks = userPermissions?.canAddCustomers || userPermissions?.role === 'admin';
     const displayName = userPermissions?.name || user?.displayName || user?.email?.split('@')[0] || 'Kullanıcı';
@@ -609,7 +672,7 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
         const taskIsToday = isTaskRecheck ? isRecheckToday(recheckDate) : false;
 
         const activePaintingTasks = isPaintingMode ? getActivePaintingTasks() : [];
-        const stopIdx = isPaintingMode ? activePaintingTasks.findIndex(t => t.id === task.id) : -1;
+        const stopIdx = (isPaintingMode && task.isPaintingTask) ? activePaintingTasks.findIndex(t => t.id === task.id) : -1;
         const coords = (isPaintingMode && isDesktopView) ? extractCoords(task.locationCoordinates) : null;
 
         return (
@@ -628,7 +691,7 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
                 }`}
             >
                 {/* Painting Checkbox in Painting Mode */}
-                {isPaintingMode && canEditPainting && (
+                {isPaintingMode && canEditPainting && task.isPaintingTask && (
                     <button
                         type="button"
                         onClick={(e) => {
@@ -739,11 +802,21 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
                             ) : null}
 
                             {/* Boyandı Rozeti */}
-                            {isPaintingMode && task.paintStatus === 'completed' && (
-                                <span className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-1.5 py-0.5 rounded border border-emerald-300 shrink-0">
-                                    ✓ BOYANDI
-                                </span>
-                            )}
+                            {task.paintStatus === 'completed' && (() => {
+                                const completedDateKey = getPaintCompletedDateKey(task);
+                                return (
+                                    <span
+                                        className="bg-emerald-100 text-emerald-800 text-[10px] font-black px-1.5 py-0.5 rounded border border-emerald-300 shrink-0"
+                                        title={
+                                            completedDateKey
+                                                ? `Boyandı işaretlenme tarihi: ${formatDateKeyTR(completedDateKey)}`
+                                                : 'Tarih kaydı yok (tarih özelliği eklenmeden önce tamamlandı)'
+                                        }
+                                    >
+                                        ✓ BOYANDI{completedDateKey ? ` · ${formatDateKeyTR(completedDateKey)}` : ''}
+                                    </span>
+                                );
+                            })()}
                         </div>
                     </div>
 
@@ -850,7 +923,7 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
                                 </button>
                             )}
 
-                            {isPaintingMode && canEditPainting && onTaskUpdate && (
+                            {isPaintingMode && canEditPainting && onTaskUpdate && task.isPaintingTask && (
                                 <button
                                     type="button"
                                     onClick={(e) => {
@@ -1171,7 +1244,7 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
                                     title="Sadece boyanan müşterileri filtrele"
                                 >
                                     <CheckCircle2 className="w-3 h-3 text-emerald-400" />
-                                    <span>Boyandı ({tasks.filter(t => t.paintStatus === 'completed').length})</span>
+                                    <span>Boyandı ({(allTasksForPaintingSelector || tasks).filter(t => t.paintStatus === 'completed').length})</span>
                                 </button>
                             </div>
                         )}
@@ -1192,6 +1265,102 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
                     )}
                 </div>
             </div>
+
+            {/* --- PAINTED DATE RANGE FILTER BAR (Only in Painting Mode, Desktop View, Boyandı tab) --- */}
+            {isPaintingMode && isDesktopView && locationFilter === 'painted' && (
+                <div className="bg-emerald-950 text-emerald-50 px-3 py-2 border-t border-emerald-800/70 flex items-center justify-between flex-wrap gap-2 shrink-0 shadow-xs">
+                    <div className="flex items-center gap-2 flex-wrap">
+                        <span className="flex items-center gap-1.5 text-[11px] font-bold text-emerald-200">
+                            <Calendar className="w-3.5 h-3.5 text-emerald-400" />
+                            <span>Boya Tarihi Aralığı:</span>
+                        </span>
+                        <div className="flex items-center gap-1.5">
+                            <input
+                                type="date"
+                                value={paintedStartDate}
+                                max={paintedEndDate || undefined}
+                                onChange={(e) => setPaintedStartDate(e.target.value)}
+                                className="bg-emerald-900/80 border border-emerald-700/80 text-white text-[11px] font-semibold rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-400/50 [color-scheme:dark]"
+                                title="Başlangıç tarihi"
+                            />
+                            <span className="text-emerald-400 font-bold text-xs">–</span>
+                            <input
+                                type="date"
+                                value={paintedEndDate}
+                                min={paintedStartDate || undefined}
+                                onChange={(e) => setPaintedEndDate(e.target.value)}
+                                className="bg-emerald-900/80 border border-emerald-700/80 text-white text-[11px] font-semibold rounded-md px-2 py-1 focus:outline-none focus:ring-2 focus:ring-emerald-400/50 [color-scheme:dark]"
+                                title="Bitiş tarihi"
+                            />
+                        </div>
+                        <div className="flex items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const today = toLocalDateKey(new Date()) || '';
+                                    setPaintedStartDate(today);
+                                    setPaintedEndDate(today);
+                                }}
+                                className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-900/70 hover:bg-emerald-800 text-emerald-200 border border-emerald-700/60 transition-colors"
+                            >
+                                Bugün
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const now = new Date();
+                                    const day = now.getDay();
+                                    const diffToMonday = day === 0 ? 6 : day - 1;
+                                    const start = new Date(now);
+                                    start.setDate(now.getDate() - diffToMonday);
+                                    setPaintedStartDate(toLocalDateKey(start) || '');
+                                    setPaintedEndDate(toLocalDateKey(now) || '');
+                                }}
+                                className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-900/70 hover:bg-emerald-800 text-emerald-200 border border-emerald-700/60 transition-colors"
+                            >
+                                Bu Hafta
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    const now = new Date();
+                                    const start = new Date(now.getFullYear(), now.getMonth(), 1);
+                                    setPaintedStartDate(toLocalDateKey(start) || '');
+                                    setPaintedEndDate(toLocalDateKey(now) || '');
+                                }}
+                                className="px-2 py-1 rounded text-[10px] font-bold bg-emerald-900/70 hover:bg-emerald-800 text-emerald-200 border border-emerald-700/60 transition-colors"
+                            >
+                                Bu Ay
+                            </button>
+                            {(paintedStartDate || paintedEndDate) && (
+                                <button
+                                    type="button"
+                                    onClick={() => {
+                                        setPaintedStartDate('');
+                                        setPaintedEndDate('');
+                                    }}
+                                    className="px-2 py-1 rounded text-[10px] font-bold bg-rose-900/60 hover:bg-rose-800 text-rose-200 border border-rose-700/60 transition-colors flex items-center gap-1"
+                                    title="Tarih filtresini temizle"
+                                >
+                                    <X className="w-3 h-3" />
+                                    <span>Temizle</span>
+                                </button>
+                            )}
+                        </div>
+                    </div>
+                    <span className="text-[10.5px] font-semibold text-emerald-200">
+                        {paintedStartDate || paintedEndDate ? (
+                            <>
+                                Seçili aralıkta <strong className="text-white">{filteredTasks.length}</strong> boyanan kayıt
+                            </>
+                        ) : (
+                            <>
+                                Toplam <strong className="text-white">{filteredTasks.length}</strong> boyanan kayıt
+                            </>
+                        )}
+                    </span>
+                </div>
+            )}
 
             {/* --- SORT MENU DROPDOWN (IF OPEN) --- */}
             {isSortMenuOpen && (
@@ -2320,7 +2489,10 @@ export const MobileErpTaskList: React.FC<MobileErpTaskListProps> = ({
                         onClose={() => setShowPublicMapModal(false)}
                         onToggleTaskDone={(taskId, isDone) => {
                             if (onTaskUpdate) {
-                                onTaskUpdate(taskId, { paintStatus: isDone ? 'completed' : 'pending' });
+                                onTaskUpdate(taskId, {
+                                    paintStatus: isDone ? 'completed' : 'pending',
+                                    paintCompletedAt: isDone ? new Date().toISOString() : null
+                                });
                             }
                         }}
                     />

@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useLayoutEffect, useRef } from 'react';
 import { Task, TaskStatus, StatusLabels } from '../types';
 import {
   X,
@@ -95,6 +95,43 @@ const TaskModal: React.FC<TaskModalProps> = ({
   const [showLocationModal, setShowLocationModal] = useState(false);
   const [showPhoneSelector, setShowPhoneSelector] = useState(false);
   const [forceDirectEdit, setForceDirectEdit] = useState(false);
+
+  // Preserve caret position when converting input text to Turkish uppercase inside controlled inputs
+  const pendingCursorRef = useRef<{
+    el: HTMLInputElement | HTMLTextAreaElement;
+    start: number;
+    end: number;
+  } | null>(null);
+
+  useLayoutEffect(() => {
+    const pending = pendingCursorRef.current;
+    if (!pending) return;
+    pendingCursorRef.current = null;
+    try {
+      pending.el.setSelectionRange(pending.start, pending.end);
+    } catch {}
+  });
+
+  const handleUpperChange = (
+    field: keyof Task,
+    e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>
+  ) => {
+    const el = e.target;
+    const rawValue = el.value;
+    const upperValue = rawValue.toLocaleUpperCase('tr-TR');
+    const selStart = el.selectionStart;
+    const selEnd = el.selectionEnd;
+
+    if (selStart !== null && selEnd !== null && rawValue !== upperValue) {
+      pendingCursorRef.current = {
+        el,
+        start: rawValue.slice(0, selStart).toLocaleUpperCase('tr-TR').length,
+        end: rawValue.slice(0, selEnd).toLocaleUpperCase('tr-TR').length
+      };
+    }
+
+    setFormData(prev => ({ ...prev, [field]: upperValue }));
+  };
 
   // İş daha önce kontrol edilmiş mi kontrolü (Sadece Eksik Var veya Eksik Yok işaretliyse kontrol edilmiş sayılır)
   const isAlreadyChecked = Boolean(
@@ -434,20 +471,20 @@ const TaskModal: React.FC<TaskModalProps> = ({
                     <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-slate-400">Adı Soyadı</label>
-                        <input required type="text" value={formData.title} onChange={(e) => setFormData({ ...formData, title: e.target.value.toLocaleUpperCase('tr-TR') })}
+                        <input required type="text" value={formData.title} onChange={(e) => handleUpperChange('title', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                       </div>
 
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-slate-400">İşin Tanımı</label>
-                        <input type="text" value={formData.jobDescription || ''} onChange={(e) => setFormData({ ...formData, jobDescription: e.target.value.toLocaleUpperCase('tr-TR') })}
+                        <input type="text" value={formData.jobDescription || ''} onChange={(e) => handleUpperChange('jobDescription', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                       </div>
 
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-slate-400">Telefon</label>
                         <div className="flex gap-2">
-                          <input type="text" inputMode="text" value={formData.phone || ''} onChange={(e) => setFormData({ ...formData, phone: e.target.value.toLocaleUpperCase('tr-TR') })}
+                          <input type="text" inputMode="text" value={formData.phone || ''} onChange={(e) => handleUpperChange('phone', e)}
                             className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                           {formData.phone && (
                             <a href={`tel:${formData.phone}`} className="bg-green-600 hover:bg-green-500 text-white p-2.5 rounded-lg">
@@ -459,7 +496,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
 
                       <div className="space-y-2">
                         <label className="text-sm font-medium text-slate-400">İşi Yapan Usta</label>
-                        <input type="text" value={formData.assignee || ''} onChange={(e) => setFormData({ ...formData, assignee: e.target.value.toLocaleUpperCase('tr-TR') })}
+                        <input type="text" value={formData.assignee || ''} onChange={(e) => handleUpperChange('assignee', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                       </div>
                     </div>
@@ -487,7 +524,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                     <div className="space-y-2">
                       <label className="text-sm font-medium text-slate-400">Adres</label>
                       <div className="relative">
-                        <input type="text" value={formData.address || ''} onChange={(e) => setFormData({ ...formData, address: e.target.value.toLocaleUpperCase('tr-TR') })}
+                        <input type="text" value={formData.address || ''} onChange={(e) => handleUpperChange('address', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg pl-4 pr-10 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                         <button
                           type="button"
@@ -503,12 +540,12 @@ const TaskModal: React.FC<TaskModalProps> = ({
                       <div className="flex gap-4">
                         <div className="flex-1 space-y-2">
                           <label className="text-sm font-medium text-slate-400">İlçe</label>
-                          <input type="text" value={formData.district || ''} onChange={(e) => setFormData({ ...formData, district: e.target.value.toLocaleUpperCase('tr-TR') })}
+                          <input type="text" value={formData.district || ''} onChange={(e) => handleUpperChange('district', e)}
                             className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                         </div>
                         <div className="flex-1 space-y-2">
                           <label className="text-sm font-medium text-slate-400">İl</label>
-                          <input type="text" value={formData.city || ''} onChange={(e) => setFormData({ ...formData, city: e.target.value.toLocaleUpperCase('tr-TR') })}
+                          <input type="text" value={formData.city || ''} onChange={(e) => handleUpperChange('city', e)}
                             className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                         </div>
                       </div>
@@ -543,7 +580,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <input
                           type="text"
                           value={formData.tenantName || ''}
-                          onChange={(e) => setFormData({ ...formData, tenantName: e.target.value.toLocaleUpperCase('tr-TR') })}
+                          onChange={(e) => handleUpperChange('tenantName', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none"
                         />
                       </div>
@@ -554,7 +591,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                             type="text"
                             inputMode="text"
                             value={formData.tenantPhone || ''}
-                            onChange={(e) => setFormData({ ...formData, tenantPhone: e.target.value.toLocaleUpperCase('tr-TR') })}
+                            onChange={(e) => handleUpperChange('tenantPhone', e)}
                             className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none"
                           />
                           {formData.tenantPhone && (
@@ -568,7 +605,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
 
                     <div className="space-y-2">
                       <label className="text-sm font-medium text-slate-400">Genel Not</label>
-                      <textarea rows={3} value={formData.generalNote || ''} onChange={(e) => setFormData({ ...formData, generalNote: e.target.value.toLocaleUpperCase('tr-TR') })}
+                      <textarea rows={3} value={formData.generalNote || ''} onChange={(e) => handleUpperChange('generalNote', e)}
                         className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none" />
                     </div>
                   </div>
@@ -674,7 +711,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <textarea
                           rows={2}
                           value={formData.gasNote || ''}
-                          onChange={(e) => setFormData({ ...formData, gasNote: e.target.value.toLocaleUpperCase('tr-TR') })}
+                          onChange={(e) => handleUpperChange('gasNote', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none"
                         />
                       </div>
@@ -692,7 +729,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                           <input
                             type="text"
                             value={formData.serviceSerialNumber || ''}
-                            onChange={(e) => setFormData({ ...formData, serviceSerialNumber: e.target.value.toLocaleUpperCase('tr-TR') })}
+                            onChange={(e) => handleUpperChange('serviceSerialNumber', e)}
                             className="flex-1 bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none"
                           />
                           <button
@@ -757,7 +794,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <textarea
                           rows={3}
                           value={formData.serviceNote || ''}
-                          onChange={(e) => setFormData({ ...formData, serviceNote: e.target.value.toLocaleUpperCase('tr-TR') })}
+                          onChange={(e) => handleUpperChange('serviceNote', e)}
                           className="w-full bg-slate-700/50 border border-slate-600 rounded-lg px-4 py-2 text-white focus:ring-2 focus:ring-blue-500 outline-none"
                         />
                       </div>
@@ -1228,9 +1265,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                           required
                           type="text"
                           value={formData.title || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, title: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('title', e)}
                           className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                         />
                       </div>
@@ -1245,9 +1280,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                             type="text"
                             inputMode="text"
                             value={formData.phone || ''}
-                            onChange={(e) =>
-                              setFormData({ ...formData, phone: e.target.value.toLocaleUpperCase('tr-TR') })
-                            }
+                            onChange={(e) => handleUpperChange('phone', e)}
                             className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                           />
                           {formData.phone && (
@@ -1270,9 +1303,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <input
                           type="text"
                           value={formData.jobDescription || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, jobDescription: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('jobDescription', e)}
                           className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                         />
                       </div>
@@ -1285,9 +1316,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <input
                           type="text"
                           value={formData.assignee || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, assignee: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('assignee', e)}
                           className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                         />
                       </div>
@@ -1332,9 +1361,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <textarea
                           rows={3}
                           value={formData.address || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, address: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('address', e)}
                           className="w-full bg-white border border-slate-300 rounded-xl pl-3.5 pr-11 py-2.5 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs resize-y min-h-[75px] transition-all"
                         />
                         <button
@@ -1353,9 +1380,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                           <input
                             type="text"
                             value={formData.district || ''}
-                            onChange={(e) =>
-                              setFormData({ ...formData, district: e.target.value.toLocaleUpperCase('tr-TR') })
-                            }
+                            onChange={(e) => handleUpperChange('district', e)}
                             className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                           />
                         </div>
@@ -1363,9 +1388,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                           <input
                             type="text"
                             value={formData.city || ''}
-                            onChange={(e) =>
-                              setFormData({ ...formData, city: e.target.value.toLocaleUpperCase('tr-TR') })
-                            }
+                            onChange={(e) => handleUpperChange('city', e)}
                             className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                           />
                         </div>
@@ -1408,9 +1431,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <input
                           type="text"
                           value={formData.tenantName || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, tenantName: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('tenantName', e)}
                           className="w-full bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                         />
                       </div>
@@ -1423,9 +1444,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                             type="text"
                             inputMode="text"
                             value={formData.tenantPhone || ''}
-                            onChange={(e) =>
-                              setFormData({ ...formData, tenantPhone: e.target.value.toLocaleUpperCase('tr-TR') })
-                            }
+                            onChange={(e) => handleUpperChange('tenantPhone', e)}
                             className="flex-1 bg-white border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-semibold focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                           />
                           {formData.tenantPhone && (
@@ -1449,9 +1468,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                       <textarea
                         rows={3}
                         value={formData.generalNote || ''}
-                        onChange={(e) =>
-                          setFormData({ ...formData, generalNote: e.target.value.toLocaleUpperCase('tr-TR') })
-                        }
+                        onChange={(e) => handleUpperChange('generalNote', e)}
                         className="w-full bg-white border border-slate-300 rounded-xl p-3.5 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                       />
                     </div>
@@ -1839,9 +1856,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <textarea
                           rows={2}
                           value={formData.gasNote || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, gasNote: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('gasNote', e)}
                           className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-orange-500/30 focus:border-orange-500 shadow-xs transition-all"
                         />
                       </div>
@@ -1862,12 +1877,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                           <input
                             type="text"
                             value={formData.serviceSerialNumber || ''}
-                            onChange={(e) =>
-                              setFormData({
-                                ...formData,
-                                serviceSerialNumber: e.target.value.toLocaleUpperCase('tr-TR')
-                              })
-                            }
+                            onChange={(e) => handleUpperChange('serviceSerialNumber', e)}
                             className="flex-1 bg-slate-50 border border-slate-300 rounded-xl px-3.5 py-2.5 text-slate-900 text-sm font-mono font-bold focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 shadow-xs transition-all"
                           />
                           <button
@@ -1940,9 +1950,7 @@ const TaskModal: React.FC<TaskModalProps> = ({
                         <textarea
                           rows={2}
                           value={formData.serviceNote || ''}
-                          onChange={(e) =>
-                            setFormData({ ...formData, serviceNote: e.target.value.toLocaleUpperCase('tr-TR') })
-                          }
+                          onChange={(e) => handleUpperChange('serviceNote', e)}
                           className="w-full bg-slate-50 border border-slate-300 rounded-xl p-3 text-slate-900 text-sm font-medium focus:outline-none focus:ring-2 focus:ring-blue-500/30 focus:border-blue-500 shadow-xs transition-all"
                         />
                       </div>

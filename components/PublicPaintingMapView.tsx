@@ -1,8 +1,8 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
-import { MapContainer, TileLayer, Marker, Popup, useMap, Polyline, CircleMarker } from 'react-leaflet';
+import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents, Polyline, CircleMarker, Circle } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
-import { MapPin, Phone, Navigation, ChevronUp, ChevronDown, List, CheckCircle2, X, Layers, Map as MapIcon } from 'lucide-react';
+import { MapPin, Phone, Navigation, ChevronUp, ChevronDown, List, CheckCircle2, X, Layers, Map as MapIcon, LocateFixed, Filter, Check, Search } from 'lucide-react';
 
 export interface PublicMapCustomer {
     id: string;
@@ -71,29 +71,76 @@ const createCustomMarkerIcon = (
     });
 };
 
-// Component to auto-fit bounds or pan to target
+// Live User GPS Blue Dot Icon
+const createUserLocationIcon = () => {
+    return L.divIcon({
+        className: 'user-gps-marker',
+        html: `
+            <div style="position: relative; width: 28px; height: 28px; transform: translate(-50%, -50%); display: flex; align-items: center; justify-content: center;">
+                <span style="position: absolute; inset: 0; border-radius: 50%; background: rgba(37, 99, 235, 0.35); animation: gpsPulse 1.8s infinite ease-out;"></span>
+                <span style="position: relative; width: 14px; height: 14px; border-radius: 50%; background: #2563eb; border: 3px solid #ffffff; box-shadow: 0 2px 8px rgba(0,0,0,0.45);"></span>
+            </div>
+        `,
+        iconSize: [0, 0],
+        iconAnchor: [0, 0]
+    });
+};
+
+// Component to auto-fit bounds, handle district filter zoom, focus flyTo, and live GPS follow
 const MapController: React.FC<{
     customers: DisplayCustomer[];
     focusedCustomer: PublicMapCustomer | null;
     markerRefs: React.MutableRefObject<Record<string, L.Marker | null>>;
-}> = ({ customers, focusedCustomer, markerRefs }) => {
+    selectedDistrict: string;
+    userLocation: { lat: number; lng: number; accuracy?: number } | null;
+    followUser: boolean;
+    onUserDrag: () => void;
+    centerOnUserTrigger: number;
+}> = ({ customers, focusedCustomer, markerRefs, selectedDistrict, userLocation, followUser, onUserDrag, centerOnUserTrigger }) => {
     const map = useMap();
     const hasFittedRef = useRef<boolean>(false);
+    const prevDistrictRef = useRef<string>(selectedDistrict);
     const prevFocusedIdRef = useRef<string | null>(null);
+    const prevCenterTriggerRef = useRef<number>(centerOnUserTrigger);
 
-    // Initial bounds fit: only once on mount or when customer count changes
+    useMapEvents({
+        dragstart() {
+            onUserDrag();
+        }
+    });
+
+    // Initial bounds fit OR re-fit when district filter changes
     useEffect(() => {
         if (customers.length === 0) return;
-        if (!hasFittedRef.current) {
+        const districtChanged = prevDistrictRef.current !== selectedDistrict;
+        if (!hasFittedRef.current || districtChanged) {
             hasFittedRef.current = true;
+            prevDistrictRef.current = selectedDistrict;
             if (customers.length === 1) {
-                map.setView([customers[0].displayLat, customers[0].displayLng], 15);
+                map.setView([customers[0].displayLat, customers[0].displayLng], 16, { animate: districtChanged });
             } else {
                 const bounds = L.latLngBounds(customers.map(c => [c.displayLat, c.displayLng]));
-                map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16 });
+                map.fitBounds(bounds, { padding: [60, 60], maxZoom: 16, animate: districtChanged });
             }
         }
-    }, [customers.length, map]);
+    }, [customers, selectedDistrict, map]);
+
+    // Explicitly fly to user when "Konumum" button is clicked
+    useEffect(() => {
+        if (centerOnUserTrigger === prevCenterTriggerRef.current) return;
+        prevCenterTriggerRef.current = centerOnUserTrigger;
+        if (userLocation) {
+            const targetZoom = Math.max(map.getZoom(), 16);
+            map.flyTo([userLocation.lat, userLocation.lng], targetZoom, { duration: 0.7 });
+        }
+    }, [centerOnUserTrigger, userLocation, map]);
+
+    // Smoothly follow user GPS updates when followUser is enabled
+    useEffect(() => {
+        if (followUser && userLocation) {
+            map.panTo([userLocation.lat, userLocation.lng], { animate: true, duration: 0.5 });
+        }
+    }, [followUser, userLocation?.lat, userLocation?.lng, map]);
 
     // Handle focused customer flyTo & popup open
     useEffect(() => {
@@ -131,37 +178,142 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
     const [focusedCustomer, setFocusedCustomer] = useState<PublicMapCustomer | null>(null);
     const [isDrawerOpen, setIsDrawerOpen] = useState<boolean>(true);
     const [mapType, setMapType] = useState<'streets' | 'hybrid'>('hybrid');
+    const [selectedDistrict, setSelectedDistrict] = useState<string>('');
+    const [isDistrictMenuOpen, setIsDistrictMenuOpen] = useState<boolean>(false);
+    const [districtSearch, setDistrictSearch] = useState<string>('');
+    const districtMenuRef = useRef<HTMLDivElement | null>(null);
+    const [userLocation, setUserLocation] = useState<{ lat: number; lng: number; accuracy?: number } | null>(null);
+    const [followUser, setFollowUser] = useState<boolean>(false);
+    const [gpsError, setGpsError] = useState<string | null>(null);
+    const [centerOnUserTrigger, setCenterOnUserTrigger] = useState<number>(0);
     const markerRefs = useRef<Record<string, L.Marker | null>>({});
 
+    // Close district dropdown when clicking outside or pressing Escape
+    useEffect(() => {
+        if (!isDistrictMenuOpen) return;
+        const handleClickOutside = (e: MouseEvent) => {
+            if (districtMenuRef.current && !districtMenuRef.current.contains(e.target as Node)) {
+                setIsDistrictMenuOpen(false);
+            }
+        };
+        const handleKeyDown = (e: KeyboardEvent) => {
+            if (e.key === 'Escape') {
+                setIsDistrictMenuOpen(false);
+            }
+        };
+        document.addEventListener('mousedown', handleClickOutside);
+        document.addEventListener('keydown', handleKeyDown);
+        return () => {
+            document.removeEventListener('mousedown', handleClickOutside);
+            document.removeEventListener('keydown', handleKeyDown);
+        };
+    }, [isDistrictMenuOpen]);
+
+    // Watch user's live GPS location continuously
+    useEffect(() => {
+        if (typeof navigator === 'undefined' || !navigator.geolocation) {
+            setGpsError('Tarayıcı konum özelliğini desteklemiyor.');
+            return;
+        }
+
+        const watchId = navigator.geolocation.watchPosition(
+            (pos) => {
+                setUserLocation({
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    accuracy: pos.coords.accuracy
+                });
+                setGpsError(null);
+            },
+            (err) => {
+                if (err.code === err.PERMISSION_DENIED) {
+                    setGpsError('Konum izni reddedildi.');
+                }
+            },
+            {
+                enableHighAccuracy: true,
+                maximumAge: 3000,
+                timeout: 15000
+            }
+        );
+
+        return () => {
+            navigator.geolocation.clearWatch(watchId);
+        };
+    }, []);
+
+    const handleMyLocationClick = () => {
+        if (!navigator.geolocation) {
+            alert('Cihazınız veya tarayıcınız konum özelliğini desteklemiyor.');
+            return;
+        }
+
+        if (userLocation) {
+            if (followUser) {
+                setFollowUser(false);
+            } else {
+                setFollowUser(true);
+                setFocusedCustomer(null);
+                setCenterOnUserTrigger(c => c + 1);
+            }
+            return;
+        }
+
+        navigator.geolocation.getCurrentPosition(
+            (pos) => {
+                setUserLocation({
+                    lat: pos.coords.latitude,
+                    lng: pos.coords.longitude,
+                    accuracy: pos.coords.accuracy
+                });
+                setGpsError(null);
+                setFollowUser(true);
+                setFocusedCustomer(null);
+                setCenterOnUserTrigger(c => c + 1);
+            },
+            () => {
+                setGpsError('Konum alınamadı.');
+                alert('Konum alınamadı. Lütfen tarayıcı/cihaz konum iznini açın.');
+            },
+            { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 }
+        );
+    };
+
+    const isAuthenticatedMode = Boolean(initialCustomers);
+
     const [completedIds, setCompletedIds] = useState<string[]>(() => {
-        const fromProps = (initialCustomers || []).filter(c => c.isDone).map(c => c.id);
+        if (initialCustomers) {
+            return initialCustomers.filter(c => c.isDone).map(c => c.id);
+        }
         try {
             const saved = localStorage.getItem('boyaci_completed_tasks');
             const savedIds: string[] = saved ? JSON.parse(saved) : [];
-            return Array.from(new Set([...fromProps, ...savedIds]));
+            return Array.from(new Set(savedIds));
         } catch {
-            return fromProps;
+            return [];
         }
     });
 
     const toggleCompleted = (id: string) => {
-        setCompletedIds(prev => {
-            const isCurrentlyDone = prev.includes(id);
-            const next = isCurrentlyDone ? prev.filter(x => x !== id) : [...prev, id];
+        const isCurrentlyDone = completedIds.includes(id);
+        const next = isCurrentlyDone ? completedIds.filter(x => x !== id) : [...completedIds, id];
+        setCompletedIds(next);
+
+        if (!isAuthenticatedMode) {
             try {
                 localStorage.setItem('boyaci_completed_tasks', JSON.stringify(next));
             } catch {}
-            if (onToggleTaskDone) {
-                onToggleTaskDone(id, !isCurrentlyDone);
-            }
-            return next;
-        });
+        }
+        if (onToggleTaskDone) {
+            onToggleTaskDone(id, !isCurrentlyDone);
+        }
     };
 
     // Parse data from URL query parameter or initialCustomers prop
     useEffect(() => {
-        if (initialCustomers && initialCustomers.length > 0) {
+        if (initialCustomers) {
             setCustomers(initialCustomers);
+            setCompletedIds(initialCustomers.filter(c => c.isDone).map(c => c.id));
             return;
         }
         try {
@@ -184,9 +336,35 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
         }
     }, [initialCustomers]);
 
+    // Unique districts with customer counts
+    const districts = useMemo(() => {
+        const counts = new Map<string, number>();
+        customers.forEach(c => {
+            const norm = c.d?.trim() ? c.d.trim().toLocaleUpperCase('tr-TR') : 'BELİRTİLMEMİŞ';
+            counts.set(norm, (counts.get(norm) || 0) + 1);
+        });
+        return Array.from(counts.entries()).sort((a, b) => a[0].localeCompare(b[0], 'tr-TR'));
+    }, [customers]);
+
+    // Filtered districts inside dropdown search
+    const visibleDistricts = useMemo(() => {
+        if (!districtSearch.trim()) return districts;
+        const q = districtSearch.trim().toLocaleLowerCase('tr-TR');
+        return districts.filter(([dist]) => dist.toLocaleLowerCase('tr-TR').includes(q));
+    }, [districts, districtSearch]);
+
+    // Customers filtered by selected district
+    const filteredCustomers = useMemo(() => {
+        if (!selectedDistrict) return customers;
+        return customers.filter(c => {
+            const norm = c.d?.trim() ? c.d.trim().toLocaleUpperCase('tr-TR') : 'BELİRTİLMEMİŞ';
+            return norm === selectedDistrict;
+        });
+    }, [customers, selectedDistrict]);
+
     // Calculate intelligent offset/staggering for overlapping & close markers
     const displayCustomers = useMemo<DisplayCustomer[]>(() => {
-        if (!customers || customers.length === 0) return [];
+        if (!filteredCustomers || filteredCustomers.length === 0) return [];
 
         const clusters: PublicMapCustomer[][] = [];
         const visited = new Set<string>();
@@ -194,16 +372,16 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
         // Distance threshold: ~32 meters (roughly 0.00030 degrees)
         const THRESHOLD = 0.00030;
 
-        for (let i = 0; i < customers.length; i++) {
-            const c1 = customers[i];
+        for (let i = 0; i < filteredCustomers.length; i++) {
+            const c1 = filteredCustomers[i];
             const id1 = c1.id || String(i);
             if (visited.has(id1)) continue;
 
             const cluster: PublicMapCustomer[] = [c1];
             visited.add(id1);
 
-            for (let j = i + 1; j < customers.length; j++) {
-                const c2 = customers[j];
+            for (let j = i + 1; j < filteredCustomers.length; j++) {
+                const c2 = filteredCustomers[j];
                 const id2 = c2.id || String(j);
                 if (visited.has(id2)) continue;
 
@@ -259,14 +437,14 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
         });
 
         // Maintain original array ordering
-        return customers.map((c, idx) => mapById.get(c.id) || {
+        return filteredCustomers.map((c) => mapById.get(c.id) || {
             ...c,
             displayLat: c.lat,
             displayLng: c.lng,
             clusterSize: 1,
             clusterIndex: 0
         });
-    }, [customers]);
+    }, [filteredCustomers]);
 
     const initialCenter = useMemo(() => {
         if (customers.length === 0) return { lat: 37.2153, lng: 28.3636 };
@@ -284,10 +462,16 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
 
     return (
         <div className="fixed inset-0 w-screen h-screen bg-slate-900 flex flex-col overflow-hidden font-sans select-none">
+            <style>{`
+                @keyframes gpsPulse {
+                    0% { transform: scale(0.7); opacity: 0.9; }
+                    100% { transform: scale(2.1); opacity: 0; }
+                }
+            `}</style>
             {/* Top Bar */}
-            <header className="bg-slate-900 border-b border-slate-800 text-white px-4 py-3 shadow-lg z-[1000] flex items-center justify-between shrink-0">
-                <div className="flex items-center gap-2.5 min-w-0">
-                    <div className="w-9 h-9 rounded-xl bg-white/20 backdrop-blur-xs flex items-center justify-center shrink-0 shadow-xs">
+            <header className="bg-slate-900 border-b border-slate-800 text-white px-3.5 sm:px-4 py-2.5 sm:py-3 shadow-lg z-[1100] flex flex-wrap sm:flex-nowrap items-center justify-between gap-2.5 shrink-0">
+                <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <div className="w-9 h-9 rounded-xl bg-white/15 border border-white/10 backdrop-blur-xs flex items-center justify-center shrink-0 shadow-xs">
                         <MapPin className="w-5 h-5 text-white" />
                     </div>
                     <div className="min-w-0">
@@ -295,16 +479,239 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
                             Boyacı Günlük İş & Konum Haritası
                         </h1>
                         <p className="text-[11px] text-slate-400 truncate font-medium">
-                            {todayStr} · <strong>{customers.length}</strong> Müşteri Haritada
+                            {todayStr} ·{' '}
+                            {selectedDistrict ? (
+                                <>
+                                    <strong className="text-amber-300">{filteredCustomers.length}</strong> / {customers.length} Müşteri ({selectedDistrict})
+                                </>
+                            ) : (
+                                <>
+                                    <strong>{customers.length}</strong> Müşteri Haritada
+                                </>
+                            )}
                         </p>
                     </div>
                 </div>
 
-                <div className="flex items-center gap-1.5 shrink-0">
+                {/* Professional Selectable District Filter Dropdown */}
+                {districts.length > 0 && (
+                    <div ref={districtMenuRef} className="relative order-3 sm:order-2 w-full sm:w-auto sm:min-w-[220px] sm:max-w-[260px]">
+                        <div
+                            className={`flex items-center rounded-xl border transition-all shadow-xs ${
+                                selectedDistrict
+                                    ? 'bg-amber-500/15 border-amber-400/70 ring-1 ring-amber-400/30'
+                                    : isDistrictMenuOpen
+                                        ? 'bg-slate-800 border-blue-400/80 ring-1 ring-blue-400/30'
+                                        : 'bg-slate-800/90 border-slate-700 hover:border-slate-500'
+                            }`}
+                        >
+                            <button
+                                type="button"
+                                onClick={() => {
+                                    setIsDistrictMenuOpen(prev => {
+                                        if (!prev) setDistrictSearch('');
+                                        return !prev;
+                                    });
+                                }}
+                                className="flex-1 flex items-center justify-between gap-2 px-3 py-1.5 text-left min-w-0 cursor-pointer"
+                                aria-haspopup="listbox"
+                                aria-expanded={isDistrictMenuOpen}
+                            >
+                                <div className="flex items-center gap-2 min-w-0">
+                                    <Filter className={`w-3.5 h-3.5 shrink-0 ${selectedDistrict ? 'text-amber-400' : 'text-slate-400'}`} />
+                                    <div className="flex items-center gap-1.5 min-w-0">
+                                        <span className="text-[11px] font-medium text-slate-400 shrink-0">İlçe:</span>
+                                        <span className={`text-xs font-extrabold truncate ${selectedDistrict ? 'text-amber-200' : 'text-white'}`}>
+                                            {selectedDistrict || 'Tüm İlçeler'}
+                                        </span>
+                                    </div>
+                                </div>
+                                <div className="flex items-center gap-1.5 shrink-0">
+                                    <span
+                                        className={`text-[10px] font-black px-1.5 py-0.5 rounded-md tabular-nums ${
+                                            selectedDistrict
+                                                ? 'bg-amber-400/25 text-amber-200'
+                                                : 'bg-slate-700 text-slate-200'
+                                        }`}
+                                    >
+                                        {filteredCustomers.length}
+                                    </span>
+                                    <ChevronDown
+                                        className={`w-3.5 h-3.5 text-slate-400 transition-transform duration-200 ${
+                                            isDistrictMenuOpen ? 'rotate-180 text-white' : ''
+                                        }`}
+                                    />
+                                </div>
+                            </button>
+                            {selectedDistrict && (
+                                <button
+                                    type="button"
+                                    onClick={(e) => {
+                                        e.stopPropagation();
+                                        setSelectedDistrict('');
+                                        setFocusedCustomer(null);
+                                        setFollowUser(false);
+                                        setIsDistrictMenuOpen(false);
+                                    }}
+                                    className="pr-2.5 pl-1 py-1.5 text-amber-300/80 hover:text-white transition-colors shrink-0 border-l border-amber-400/30"
+                                    title="İlçe filtresini temizle"
+                                >
+                                    <X className="w-3.5 h-3.5" />
+                                </button>
+                            )}
+                        </div>
+
+                        {isDistrictMenuOpen && (
+                            <div
+                                role="listbox"
+                                className="absolute left-0 sm:left-auto sm:right-0 top-full mt-2 w-full sm:w-72 bg-white text-slate-800 rounded-2xl shadow-2xl border border-slate-200/90 overflow-hidden z-[1200] animate-in fade-in zoom-in-95 duration-150"
+                            >
+                                <div className="px-3.5 py-2.5 bg-slate-50 border-b border-slate-200 flex items-center justify-between">
+                                    <div className="flex items-center gap-1.5">
+                                        <Filter className="w-3.5 h-3.5 text-blue-600" />
+                                        <span className="text-[11px] font-black uppercase tracking-wider text-slate-700">
+                                            İlçe Seçimi
+                                        </span>
+                                    </div>
+                                    {selectedDistrict && (
+                                        <button
+                                            type="button"
+                                            onClick={() => {
+                                                setSelectedDistrict('');
+                                                setFocusedCustomer(null);
+                                                setFollowUser(false);
+                                                setIsDistrictMenuOpen(false);
+                                            }}
+                                            className="text-[11px] font-bold text-rose-600 hover:text-rose-700 transition-colors cursor-pointer"
+                                        >
+                                            Temizle
+                                        </button>
+                                    )}
+                                </div>
+
+                                {districts.length > 5 && (
+                                    <div className="p-2 bg-slate-50/60 border-b border-slate-100">
+                                        <div className="relative">
+                                            <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                                            <input
+                                                type="text"
+                                                value={districtSearch}
+                                                onChange={(e) => setDistrictSearch(e.target.value)}
+                                                placeholder="İlçe ara..."
+                                                autoFocus
+                                                className="w-full bg-white border border-slate-200 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-800 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-blue-500/25 focus:border-blue-400"
+                                            />
+                                        </div>
+                                    </div>
+                                )}
+
+                                <div className="max-h-64 overflow-y-auto p-1.5 space-y-0.5 custom-scrollbar">
+                                    {!districtSearch.trim() && (
+                                        <button
+                                            type="button"
+                                            role="option"
+                                            aria-selected={selectedDistrict === ''}
+                                            onClick={() => {
+                                                setSelectedDistrict('');
+                                                setFocusedCustomer(null);
+                                                setFollowUser(false);
+                                                setIsDistrictMenuOpen(false);
+                                            }}
+                                            className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
+                                                selectedDistrict === ''
+                                                    ? 'bg-blue-50 text-blue-700 font-black border border-blue-200'
+                                                    : 'text-slate-700 font-bold hover:bg-slate-100 border border-transparent'
+                                            }`}
+                                        >
+                                            <span className="flex items-center gap-2">
+                                                <span
+                                                    className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${
+                                                        selectedDistrict === ''
+                                                            ? 'bg-blue-600 text-white'
+                                                            : 'border border-slate-300 bg-white'
+                                                    }`}
+                                                >
+                                                    {selectedDistrict === '' && <Check className="w-3 h-3 stroke-[3]" />}
+                                                </span>
+                                                <span>Tüm İlçeler</span>
+                                            </span>
+                                            <span
+                                                className={`text-[10.5px] font-black px-2 py-0.5 rounded-full tabular-nums ${
+                                                    selectedDistrict === ''
+                                                        ? 'bg-blue-600 text-white'
+                                                        : 'bg-slate-100 text-slate-600'
+                                                }`}
+                                            >
+                                                {customers.length}
+                                            </span>
+                                        </button>
+                                    )}
+
+                                    {!districtSearch.trim() && districts.length > 0 && (
+                                        <div className="my-1 border-t border-slate-100" />
+                                    )}
+
+                                    {visibleDistricts.length === 0 ? (
+                                        <div className="py-6 text-center text-xs text-slate-400">
+                                            Eşleşen ilçe bulunamadı.
+                                        </div>
+                                    ) : (
+                                        visibleDistricts.map(([dist, count]) => {
+                                            const isSelected = selectedDistrict === dist;
+                                            return (
+                                                <button
+                                                    key={dist}
+                                                    type="button"
+                                                    role="option"
+                                                    aria-selected={isSelected}
+                                                    onClick={() => {
+                                                        setSelectedDistrict(isSelected ? '' : dist);
+                                                        setFocusedCustomer(null);
+                                                        setFollowUser(false);
+                                                        setIsDistrictMenuOpen(false);
+                                                    }}
+                                                    className={`w-full flex items-center justify-between px-3 py-2 rounded-xl text-xs transition-all cursor-pointer ${
+                                                        isSelected
+                                                            ? 'bg-amber-50 text-amber-900 font-black border border-amber-300'
+                                                            : 'text-slate-700 font-semibold hover:bg-slate-100 border border-transparent'
+                                                    }`}
+                                                >
+                                                    <span className="flex items-center gap-2 min-w-0">
+                                                        <span
+                                                            className={`w-4 h-4 rounded-md flex items-center justify-center shrink-0 ${
+                                                                isSelected
+                                                                    ? 'bg-amber-500 text-white'
+                                                                    : 'border border-slate-300 bg-white'
+                                                            }`}
+                                                        >
+                                                            {isSelected && <Check className="w-3 h-3 stroke-[3]" />}
+                                                        </span>
+                                                        <span className="truncate">{dist}</span>
+                                                    </span>
+                                                    <span
+                                                        className={`text-[10.5px] font-black px-2 py-0.5 rounded-full tabular-nums shrink-0 ${
+                                                            isSelected
+                                                                ? 'bg-amber-500 text-white'
+                                                                : 'bg-slate-100 text-slate-600'
+                                                        }`}
+                                                    >
+                                                        {count}
+                                                    </span>
+                                                </button>
+                                            );
+                                        })
+                                    )}
+                                </div>
+                            </div>
+                        )}
+                    </div>
+                )}
+
+                <div className="flex items-center gap-1.5 shrink-0 order-2 sm:order-3">
                     <button
                         type="button"
                         onClick={() => setIsDrawerOpen(prev => !prev)}
-                        className="bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-xs"
+                        className="bg-white/15 hover:bg-white/25 border border-white/10 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-xs"
                     >
                         <List className="w-4 h-4" />
                         <span className="text-[11px]">{isDrawerOpen ? 'Haritayı Büyüt' : 'Listeyi Aç'}</span>
@@ -313,11 +720,11 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
                         <button
                             type="button"
                             onClick={onClose}
-                            className="bg-white/20 hover:bg-white/30 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-xs ml-1"
+                            className="bg-white/15 hover:bg-white/25 border border-white/10 text-white text-xs font-bold px-3 py-1.5 rounded-xl flex items-center gap-1.5 transition-all shadow-xs ml-0.5"
                             title="Kapat"
                         >
                             <X className="w-4 h-4" />
-                            <span>Kapat</span>
+                            <span className="hidden sm:inline">Kapat</span>
                         </button>
                     )}
                 </div>
@@ -325,32 +732,56 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
 
             {/* Map Area */}
             <main className="flex-1 relative w-full h-full bg-slate-100">
-                {/* Floating Map View Switcher (Sokak / Uydu) */}
+                {/* Floating Map Controls (Sokak / Uydu + Canlı Konumum) */}
                 {customers.length > 0 && (
-                    <div className="absolute top-3 right-3 z-[400] bg-white/95 backdrop-blur-xs p-1 rounded-xl shadow-lg border border-slate-300 flex items-center gap-1">
+                    <div className="absolute top-3 right-3 z-[400] flex flex-col items-end gap-2">
+                        <div className="bg-white/95 backdrop-blur-xs p-1 rounded-xl shadow-lg border border-slate-300 flex items-center gap-1">
+                            <button
+                                type="button"
+                                onClick={() => setMapType('streets')}
+                                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 ${
+                                    mapType === 'streets'
+                                        ? 'bg-blue-600 text-white shadow-xs'
+                                        : 'text-slate-700 hover:bg-slate-100'
+                                }`}
+                            >
+                                <MapIcon className="w-3.5 h-3.5" />
+                                <span>Sokak</span>
+                            </button>
+                            <button
+                                type="button"
+                                onClick={() => setMapType('hybrid')}
+                                className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 ${
+                                    mapType === 'hybrid'
+                                        ? 'bg-blue-600 text-white shadow-xs'
+                                        : 'text-slate-700 hover:bg-slate-100'
+                                }`}
+                            >
+                                <Layers className="w-3.5 h-3.5" />
+                                <span>Uydu</span>
+                            </button>
+                        </div>
+
                         <button
                             type="button"
-                            onClick={() => setMapType('streets')}
-                            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 ${
-                                mapType === 'streets'
-                                    ? 'bg-blue-600 text-white shadow-xs'
-                                    : 'text-slate-700 hover:bg-slate-100'
+                            onClick={handleMyLocationClick}
+                            className={`px-3 py-2 rounded-xl shadow-lg border text-xs font-black flex items-center gap-1.5 transition-all active:scale-95 ${
+                                followUser
+                                    ? 'bg-blue-600 text-white border-blue-400 shadow-blue-600/40'
+                                    : userLocation
+                                        ? 'bg-white/95 text-blue-700 border-slate-300 hover:bg-blue-50'
+                                        : 'bg-white/95 text-slate-700 border-slate-300 hover:bg-slate-100'
                             }`}
+                            title={gpsError || (followUser ? 'Canlı konum takibi açık (kapatmak için tıklayın)' : 'Konumuma git ve canlı takip et')}
                         >
-                            <MapIcon className="w-3.5 h-3.5" />
-                            <span>Sokak</span>
-                        </button>
-                        <button
-                            type="button"
-                            onClick={() => setMapType('hybrid')}
-                            className={`px-3 py-1.5 text-xs font-bold rounded-lg transition-all flex items-center gap-1.5 ${
-                                mapType === 'hybrid'
-                                    ? 'bg-blue-600 text-white shadow-xs'
-                                    : 'text-slate-700 hover:bg-slate-100'
-                            }`}
-                        >
-                            <Layers className="w-3.5 h-3.5" />
-                            <span>Uydu</span>
+                            <LocateFixed className={`w-4 h-4 ${followUser ? 'animate-pulse text-white' : 'text-blue-600'}`} />
+                            <span>
+                                {followUser
+                                    ? 'Takip Açık'
+                                    : userLocation
+                                        ? 'Konumuma Git'
+                                        : 'Konumumu Bul'}
+                            </span>
                         </button>
                     </div>
                 )}
@@ -509,10 +940,45 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
                             );
                         })}
 
+                        {/* User Live GPS Location Marker & Accuracy Circle */}
+                        {userLocation && (
+                            <>
+                                {userLocation.accuracy && userLocation.accuracy < 1500 && (
+                                    <Circle
+                                        center={[userLocation.lat, userLocation.lng]}
+                                        radius={userLocation.accuracy}
+                                        pathOptions={{
+                                            color: '#3b82f6',
+                                            weight: 1,
+                                            fillColor: '#3b82f6',
+                                            fillOpacity: 0.12
+                                        }}
+                                    />
+                                )}
+                                <Marker
+                                    position={[userLocation.lat, userLocation.lng]}
+                                    icon={createUserLocationIcon()}
+                                    zIndexOffset={20000}
+                                >
+                                    <Popup className="custom-popup" closeButton={true}>
+                                        <div className="p-1 text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                                            <LocateFixed className="w-4 h-4 text-blue-600" />
+                                            <span>Sizin Canlı Konumunuz</span>
+                                        </div>
+                                    </Popup>
+                                </Marker>
+                            </>
+                        )}
+
                         <MapController
                             customers={displayCustomers}
                             focusedCustomer={focusedCustomer}
                             markerRefs={markerRefs}
+                            selectedDistrict={selectedDistrict}
+                            userLocation={userLocation}
+                            followUser={followUser}
+                            onUserDrag={() => setFollowUser(false)}
+                            centerOnUserTrigger={centerOnUserTrigger}
                         />
                     </MapContainer>
                 )}
@@ -533,10 +999,13 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
                     >
                         <div className="flex items-center gap-2">
                             <span className="w-2 h-2 rounded-full bg-blue-500 animate-ping" />
-                            <span>Müşteri & Adres Listesi ({customers.length} Müşteri)</span>
-                            {completedIds.length > 0 && (
+                            <span>
+                                Müşteri & Adres Listesi ({filteredCustomers.length}
+                                {selectedDistrict ? ` / ${customers.length}` : ''} Müşteri)
+                            </span>
+                            {filteredCustomers.filter(c => completedIds.includes(c.id)).length > 0 && (
                                 <span className="bg-emerald-100 text-emerald-800 text-[10px] px-2 py-0.5 rounded-full font-black">
-                                    {completedIds.length} / {customers.length} Bitti
+                                    {filteredCustomers.filter(c => completedIds.includes(c.id)).length} / {filteredCustomers.length} Bitti
                                 </span>
                             )}
                         </div>
@@ -549,7 +1018,7 @@ export const PublicPaintingMapView: React.FC<PublicPaintingMapViewProps> = ({ in
                     {/* Scrollable Customer Cards */}
                     {isDrawerOpen && (
                         <div className="p-3 overflow-y-auto space-y-2 flex-1 custom-scrollbar bg-slate-100/60">
-                            {customers.map((c, idx) => {
+                            {filteredCustomers.map((c, idx) => {
                                 const isDone = completedIds.includes(c.id);
                                 return (
                                     <div
